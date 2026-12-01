@@ -618,7 +618,7 @@ export class HotelService implements OnModuleInit {
         SmokingPreference: r.SmokingPreference || 0,
         Supplements: r.Supplements || null,
         Price: r.Price,
-        HotelPassenger: (r.HotelPassenger || []).map((p) => {
+        HotelPassenger: (r.HotelPassenger || []).map((p, pIdx) => {
           // TBO certification rule: Only Mr, Ms, Mrs are accepted (no Master or Miss)
           let title = (p.Title || 'Mr').trim();
           if (title.toLowerCase() === 'master') title = 'Mr';
@@ -644,7 +644,7 @@ export class HotelService implements OnModuleInit {
             Phoneno: p.Phoneno
               ? p.Phoneno.replace(/\D/g, '').substring(0, 15)
               : '9999999999',
-            PaxId: p.PaxId || 1,
+            PaxId: p.PaxId || pIdx + 1,
             GSTCompanyAddress: p.GSTCompanyAddress || null,
             GSTCompanyContactNumber: p.GSTCompanyContactNumber || null,
             GSTCompanyName: p.GSTCompanyName || null,
@@ -720,6 +720,49 @@ export class HotelService implements OnModuleInit {
           data?.Status?.Description ||
           'Hotel booking failed';
         this.logger.error(`❌ TBO Hotel Book failed: ${errMsg}`);
+
+        // TBO Mandate (Item 38): Verify via V10 GetBookingDetail on failure & schedule 120s check
+        if (payload?.TraceId) {
+          this.schedulePostBookDetailCheck(
+            undefined,
+            payload.TraceId,
+            endUserIp,
+            bookingRecord._id.toString(),
+          );
+          try {
+            const immediateDetail = await this.getBookingDetail(
+              { TraceId: payload.TraceId },
+              endUserIp,
+            );
+            const bDetail =
+              immediateDetail?.GetBookingDetailResult ||
+              immediateDetail?.HotelBookingDetailResponse ||
+              immediateDetail;
+            if (
+              bDetail?.BookingId &&
+              (bDetail.HotelBookingStatus === 'Confirmed' ||
+                bDetail.HotelBookingStatus === 'Vouchered' ||
+                bDetail.BookingStatus === 'Confirmed' ||
+                bDetail.BookingStatus === 1 ||
+                bDetail.BookingStatus === 2)
+            ) {
+              bookingRecord.status = 'CONFIRMED';
+              bookingRecord.bookingId = bDetail.BookingId.toString();
+              bookingRecord.confirmationNo = bDetail.ConfirmationNo;
+              bookingRecord.apiLogs.response = bDetail;
+              bookingRecord.markModified('apiLogs');
+              await bookingRecord.save();
+              return {
+                Status: { Code: 200, Description: 'Successful' },
+                BookResult: bDetail,
+              };
+            }
+          } catch (detailErr) {
+            this.logger.warn(
+              `Immediate GetBookingDetail on failure check note: ${detailErr?.message}`,
+            );
+          }
+        }
 
         bookingRecord.status = 'FAILED';
         bookingRecord.apiLogs.error = errMsg;
@@ -811,13 +854,16 @@ export class HotelService implements OnModuleInit {
 
       return data;
     } catch (error) {
-      // TBO Mandate (Sheet 3 Item 38): If Book request times out (after 120s), check status via BookingDetail
-      const isTimeout =
-        error.code === 'ECONNABORTED' ||
-        (error.message && error.message.toLowerCase().includes('timeout'));
-      if (isTimeout && payload?.TraceId) {
+      // TBO Mandate (Sheet 3 Item 38): On Book timeout/failure/error, verify via V10 BookingDetail & schedule 120s check
+      if (payload?.TraceId) {
         this.logger.warn(
-          `⏳ Book RQ timed out after 120s. Verifying status via GetBookingDetail for TraceId=${payload.TraceId}...`,
+          `⏳ Book RQ failed/timed out (${error?.message}). Checking GetBookingDetail & scheduling 120s V10 BookingDetail check for TraceId=${payload.TraceId}...`,
+        );
+        this.schedulePostBookDetailCheck(
+          undefined,
+          payload.TraceId,
+          endUserIp,
+          bookingRecord._id.toString(),
         );
         try {
           const detailRes = await this.getBookingDetail(
@@ -831,16 +877,20 @@ export class HotelService implements OnModuleInit {
           if (
             bDetail?.BookingId &&
             (bDetail.HotelBookingStatus === 'Confirmed' ||
+              bDetail.HotelBookingStatus === 'Vouchered' ||
               bDetail.BookingStatus === 'Confirmed' ||
-              bDetail.HotelBookingStatus === '1')
+              bDetail.HotelBookingStatus === '1' ||
+              bDetail.BookingStatus === 1 ||
+              bDetail.BookingStatus === 2)
           ) {
             this.logger.log(
-              `✅ TBO Booking confirmed via GetBookingDetail after timeout! BookingId: ${bDetail.BookingId}`,
+              `✅ TBO Booking confirmed via GetBookingDetail after Book exception! BookingId: ${bDetail.BookingId}`,
             );
             bookingRecord.status = 'CONFIRMED';
             bookingRecord.bookingId = bDetail.BookingId.toString();
             bookingRecord.confirmationNo = bDetail.ConfirmationNo;
             bookingRecord.apiLogs.response = bDetail;
+            bookingRecord.markModified('apiLogs');
             await bookingRecord.save();
             return {
               Status: { Code: 200, Description: 'Successful' },
@@ -849,7 +899,7 @@ export class HotelService implements OnModuleInit {
           }
         } catch (detailErr) {
           this.logger.error(
-            `Failed to verify booking detail after timeout: ${detailErr.message}`,
+            `Failed immediate BookingDetail verification after error: ${detailErr.message}`,
           );
         }
       }
@@ -888,6 +938,66 @@ export class HotelService implements OnModuleInit {
         HttpStatus.BAD_GATEWAY,
       );
     }
+  }
+
+  // ─── Internal Helper: Delayed V10 BookingDetail Check (120s TBO Mandate) ─────
+  private schedulePostBookDetailCheck(
+    bookingId: string | number | undefined,
+    traceId: string,
+    endUserIp: string,
+    recordId: string,
+    delayMs = 120000,
+  ) {
+    this.logger.log(
+      `⏱️ TBO Mandate (Item 38): Scheduling ${delayMs / 1000}s delayed V10 BookingDetail check (TraceId=${traceId}, BookingId=${bookingId || 'N/A'})`,
+    );
+    setTimeout(async () => {
+      try {
+        const reqBody: any = {};
+        if (bookingId) reqBody.BookingId = bookingId;
+        if (traceId) reqBody.TraceId = traceId;
+        const detailRes = await this.getBookingDetail(reqBody, endUserIp);
+        const bDetail =
+          detailRes?.GetBookingDetailResult ||
+          detailRes?.HotelBookingDetailResponse ||
+          detailRes;
+        const statusStr = (
+          bDetail?.HotelBookingStatus ||
+          bDetail?.BookingStatus ||
+          ''
+        )
+          .toString()
+          .toLowerCase();
+
+        if (
+          bDetail?.BookingId &&
+          (statusStr === 'confirmed' ||
+            statusStr === 'vouchered' ||
+            statusStr === '1' ||
+            statusStr === '2')
+        ) {
+          this.logger.log(
+            `✅ [120s V10 Check] Booking confirmed in TBO! BookingId=${bDetail.BookingId}`,
+          );
+          await this.bookingModel.findByIdAndUpdate(recordId, {
+            $set: {
+              status: 'CONFIRMED',
+              bookingId: bDetail.BookingId.toString(),
+              confirmationNo: bDetail.ConfirmationNo,
+              'apiLogs.delayedBookingDetail': bDetail,
+            },
+          });
+        } else {
+          this.logger.log(
+            `ℹ️ [120s V10 Check] Final TBO BookingDetail status for TraceId=${traceId}: ${statusStr || 'Not Confirmed'}`,
+          );
+        }
+      } catch (err) {
+        this.logger.warn(
+          `⚠️ [120s V10 Check] BookingDetail lookup ended for TraceId=${traceId}: ${err?.message}`,
+        );
+      }
+    }, delayMs);
   }
 
   // ─── Internal Helper: Generate Voucher Async ────────────────────────────────

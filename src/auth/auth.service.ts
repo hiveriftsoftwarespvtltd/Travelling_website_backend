@@ -48,6 +48,28 @@ export class AuthService implements OnModuleInit {
       await existingAdmin.save();
       console.log(`Admin user synced from .env: ${adminEmail}`);
     }
+
+    // Seed Dedicated Test User for TBO Certification / Portal Verification
+    const testEmail = 'test@jiyolifetravel.com';
+    const testPassword = 'TestUser@123';
+    const hashedTestPassword = await bcrypt.hash(testPassword, 10);
+    const existingTestUser = await this.userModel.findOne({ email: testEmail });
+    if (!existingTestUser) {
+      await this.userModel.create({
+        email: testEmail,
+        password: hashedTestPassword,
+        firstName: 'TBO',
+        lastName: 'Tester',
+        mobile: '9876543210',
+        role: 'user',
+        isVerified: true,
+      });
+      console.log('TBO Test user seeded successfully: test@jiyolifetravel.com');
+    } else {
+      existingTestUser.password = hashedTestPassword;
+      existingTestUser.isVerified = true;
+      await existingTestUser.save();
+    }
   }
 
   async validateUser(loginDto: LoginDto): Promise<any> {
