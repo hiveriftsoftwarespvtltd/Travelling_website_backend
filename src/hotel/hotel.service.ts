@@ -104,7 +104,7 @@ export class HotelService implements OnModuleInit {
     private bookingModel: Model<HotelBookingDocument>,
     private paymentService: PaymentService,
     private mailService: MailService,
-  ) {}
+  ) { }
 
   // In-memory token cache (shared auth, same as flights)
   private cachedToken: string | null = null;
@@ -588,6 +588,17 @@ export class HotelService implements OnModuleInit {
       }
     }
 
+    let leadPan = '';
+    for (const r of body.HotelRoomsDetails || []) {
+      for (const p of r.HotelPassenger || []) {
+        if (p.PaxType === 1 && p.PAN && String(p.PAN).trim()) {
+          leadPan = String(p.PAN).trim().toUpperCase();
+          break;
+        }
+      }
+      if (leadPan) break;
+    }
+
     const payload: any = {
       BookingCode: body.BookingCode, // ← CRITICAL: must be at root level for Affiliate BookingCodes
       ClientReferenceNo: Math.floor(Date.now() / 1000), // MUST BE INT32
@@ -626,6 +637,11 @@ export class HotelService implements OnModuleInit {
           if (!['Mr', 'Ms', 'Mrs'].includes(title)) {
             title = 'Mr';
           }
+          const passengerPan = p.PAN
+            ? String(p.PAN).trim().toUpperCase()
+            : !body.IsCorporate && leadPan
+              ? leadPan
+              : '';
 
           return {
             Title: title,
@@ -650,8 +666,8 @@ export class HotelService implements OnModuleInit {
             GSTCompanyName: p.GSTCompanyName || null,
             GSTNumber: p.GSTNumber || null,
             GSTCompanyEmail: p.GSTCompanyEmail || null,
-            // TBO certification rule: Only pass PAN if isPanMandatory is true
-            ...(body.isPanMandatory && p.PAN ? { PAN: p.PAN } : {}),
+            // TBO certification rule: Only pass PAN if isPanMandatory is true (ensure all passengers get PAN when required)
+            ...(body.isPanMandatory && passengerPan ? { PAN: passengerPan } : {}),
             // TBO says passport not applicable for Indian domestic B2C — do NOT send passport nodes
           };
         }),
@@ -807,7 +823,7 @@ export class HotelService implements OnModuleInit {
           const guest = bookingRecord.guestDetails?.[0]?.HotelPassenger?.[0];
           const guestName = guest
             ? `${guest.FirstName || ''} ${guest.LastName || ''}`.trim() ||
-              'Guest'
+            'Guest'
             : 'Guest';
           const pnr = bookResult.ConfirmationNo || 'Pending';
           const bookingDate = new Date().toLocaleDateString('en-US', {
