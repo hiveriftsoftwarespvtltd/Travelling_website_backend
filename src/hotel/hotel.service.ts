@@ -859,13 +859,27 @@ export class HotelService implements OnModuleInit {
         );
       }
 
-      // Trigger Voucher Generation Asynchronously
-      if (bookingRecord.status === 'CONFIRMED' && bookResult?.BookingId) {
+      // Only invoke separate GenerateVoucher API for Hold bookings (IsVoucherBooking = false).
+      // When IsVoucherBooking = true, TBO already creates the voucher directly during Book.
+      if (
+        !payload.IsVoucherBooking &&
+        bookingRecord.status === 'CONFIRMED' &&
+        bookResult?.BookingId
+      ) {
         this.generateVoucherAsync(
           bookResult.BookingId,
           endUserIp,
           bookingRecord._id.toString(),
         );
+      } else if (
+        payload.IsVoucherBooking &&
+        bookingRecord.status === 'CONFIRMED'
+      ) {
+        await this.bookingModel.findByIdAndUpdate(bookingRecord._id, {
+          $set: {
+            voucherDetails: bookResult,
+          },
+        });
       }
 
       return data;
@@ -1192,6 +1206,24 @@ export class HotelService implements OnModuleInit {
 
   // ─── 5. Generate Voucher ───────────────────────────────────────────────────
   async generateVoucher(body: any, endUserIp: string) {
+    // Guard: When IsVoucherBooking = true was used at Book time, TBO already issued the voucher;
+    // do not invoke GenerateVoucher API separately as mandated by TBO.
+    if (body.BookingId) {
+      const existing = await this.bookingModel
+        .findOne({ bookingId: String(body.BookingId) })
+        .lean();
+      if (existing?.apiLogs?.request?.IsVoucherBooking === true) {
+        this.logger.log(
+          `ℹ️ Skipping separate TBO GenerateVoucher call for BookingId=${body.BookingId} (IsVoucherBooking=true already vouchered).`,
+        );
+        return {
+          Status: { Code: 200, Description: 'Already vouchered via Book (IsVoucherBooking=true)' },
+          GenerateVoucherResult:
+            existing.voucherDetails || existing.apiLogs?.response || {},
+        };
+      }
+    }
+
     const tokenId = await this.getToken(endUserIp);
 
     const payload = {
