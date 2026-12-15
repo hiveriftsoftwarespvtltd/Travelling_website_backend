@@ -620,58 +620,66 @@ export class HotelService implements OnModuleInit {
       ...(body.DepartureTransport
         ? { DepartureTransport: body.DepartureTransport }
         : {}),
-      HotelRoomsDetails: (body.HotelRoomsDetails || []).map((r) => ({
-        RoomIndex: r.RoomIndex,
-        RoomTypeCode: r.RoomTypeCode,
-        RoomTypeName: r.RoomTypeName,
-        RatePlanCode: r.RatePlanCode,
-        BedTypeCode: r.BedTypeCode || null,
-        SmokingPreference: r.SmokingPreference || 0,
-        Supplements: r.Supplements || null,
-        Price: r.Price,
-        HotelPassenger: (r.HotelPassenger || []).map((p, pIdx) => {
-          // TBO certification rule: Only Mr, Ms, Mrs are accepted (no Master or Miss)
-          let title = (p.Title || 'Mr').trim();
-          if (title.toLowerCase() === 'master') title = 'Mr';
-          if (title.toLowerCase() === 'miss') title = 'Ms';
-          if (!['Mr', 'Ms', 'Mrs'].includes(title)) {
-            title = 'Mr';
-          }
-          const passengerPan = p.PAN
-            ? String(p.PAN).trim().toUpperCase()
-            : !body.IsCorporate && leadPan
-              ? leadPan
-              : '';
+      HotelRoomsDetails: (body.HotelRoomsDetails || []).map((r, rIdx) => {
+        const passengers = r.HotelPassenger || [];
+        const hasRoomLead = passengers.some((p) => Boolean(p.LeadPassenger));
+        const firstAdultIdx = passengers.findIndex((p) => (p.PaxType || 1) === 1);
+        const fallbackLeadIdx = firstAdultIdx >= 0 ? firstAdultIdx : 0;
 
-          return {
-            Title: title,
-            FirstName:
-              typeof p.FirstName === 'string' ? p.FirstName.trim() : p.FirstName,
-            MiddleName: p.MiddleName || '',
-            LastName:
-              typeof p.LastName === 'string' ? p.LastName.trim() : p.LastName,
-            PaxType: p.PaxType || 1,
-            LeadPassenger: p.LeadPassenger || false,
-            Age: p.Age || 30,
-            Email:
-              typeof p.Email === 'string'
-                ? p.Email.trim()
-                : p.Email || 'guest@example.com',
-            Phoneno: p.Phoneno
-              ? p.Phoneno.replace(/\D/g, '').substring(0, 15)
-              : '9999999999',
-            PaxId: p.PaxId || pIdx + 1,
-            GSTCompanyAddress: p.GSTCompanyAddress || null,
-            GSTCompanyContactNumber: p.GSTCompanyContactNumber || null,
-            GSTCompanyName: p.GSTCompanyName || null,
-            GSTNumber: p.GSTNumber || null,
-            GSTCompanyEmail: p.GSTCompanyEmail || null,
-            // TBO certification rule: Only pass PAN if isPanMandatory is true (ensure all passengers get PAN when required)
-            ...(body.isPanMandatory && passengerPan ? { PAN: passengerPan } : {}),
-            // TBO says passport not applicable for Indian domestic B2C — do NOT send passport nodes
-          };
-        }),
-      })),
+        return {
+          RoomIndex: r.RoomIndex || rIdx + 1,
+          RoomTypeCode: r.RoomTypeCode,
+          RoomTypeName: r.RoomTypeName,
+          RatePlanCode: r.RatePlanCode,
+          BedTypeCode: r.BedTypeCode || null,
+          SmokingPreference: r.SmokingPreference || 0,
+          Supplements: r.Supplements || null,
+          Price: r.Price,
+          HotelPassenger: passengers.map((p, pIdx) => {
+            // TBO certification rule: Only Mr, Ms, Mrs are accepted (no Master or Miss)
+            let title = (p.Title || 'Mr').trim();
+            if (title.toLowerCase() === 'master') title = 'Mr';
+            if (title.toLowerCase() === 'miss') title = 'Ms';
+            if (!['Mr', 'Ms', 'Mrs'].includes(title)) {
+              title = 'Mr';
+            }
+            const passengerPan = p.PAN
+              ? String(p.PAN).trim().toUpperCase()
+              : !body.IsCorporate && leadPan
+                ? leadPan
+                : '';
+
+            return {
+              Title: title,
+              FirstName:
+                typeof p.FirstName === 'string' ? p.FirstName.trim() : p.FirstName,
+              MiddleName: p.MiddleName || '',
+              LastName:
+                typeof p.LastName === 'string' ? p.LastName.trim() : p.LastName,
+              PaxType: p.PaxType || 1,
+              // TBO requires LeadPassenger: true for at least one guest in EVERY room
+              LeadPassenger: hasRoomLead ? Boolean(p.LeadPassenger) : pIdx === fallbackLeadIdx,
+              Age: p.Age || 30,
+              Email:
+                typeof p.Email === 'string'
+                  ? p.Email.trim()
+                  : p.Email || 'guest@example.com',
+              Phoneno: p.Phoneno
+                ? p.Phoneno.replace(/\D/g, '').substring(0, 15)
+                : '9999999999',
+              PaxId: p.PaxId || pIdx + 1,
+              GSTCompanyAddress: p.GSTCompanyAddress || null,
+              GSTCompanyContactNumber: p.GSTCompanyContactNumber || null,
+              GSTCompanyName: p.GSTCompanyName || null,
+              GSTNumber: p.GSTNumber || null,
+              GSTCompanyEmail: p.GSTCompanyEmail || null,
+              // TBO certification rule: Only pass PAN if isPanMandatory is true (ensure all passengers get PAN when required)
+              ...(body.isPanMandatory && passengerPan ? { PAN: passengerPan } : {}),
+              // TBO says passport not applicable for Indian domestic B2C — do NOT send passport nodes
+            };
+          }),
+        };
+      }),
     };
 
     // 1. Create DB Record (Initial State: BOOKING_IN_PROGRESS)
